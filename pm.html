@@ -2300,7 +2300,7 @@ let measuring=false, measurePts=[], measurePolyline=null, measureMarkers=[], mea
 // 每次改版就更新這一行；登入畫面會顯示它。
 // GitHub Pages ＋ 瀏覽器快取常讓人分不清看到的是新版還是舊版，
 // 現場回報問題時先問這個號碼，可以省掉一半的猜測。
-const APP_VERSION='2026-12-01b'
+const APP_VERSION='2026-12-01c'
 ;(function showVersion(){
   const el=document.getElementById('login-version')
   if(el) el.textContent = 'build ' + APP_VERSION
@@ -4340,7 +4340,8 @@ async function syncFromCloud(opts) {
     return { ok:true, changed }
   }catch(e){
     updateCloudDot('err','同步失敗')
-    if(_lbl)_lbl.textContent='ERR:'+e.message.slice(0,30)
+    // （這裡原本還有一行 _lbl.textContent=…，但 _lbl 早就不存在了——同步失敗時這行自己丟出
+    //   「_lbl is not defined」，把真正的失敗原因蓋掉。拿掉後畫面會顯示真正的原因。）
     hideSyncOverlay()   // 失敗也要收掉，不然遮罩會一直卡在畫面上
     // 之前這個錯誤只寫在一個很小的角落標籤上、又會被截斷，等於看不到真正原因。
     // 雲端拉不到資料時專案列表會是空的，所以直接把完整錯誤秀出來。
