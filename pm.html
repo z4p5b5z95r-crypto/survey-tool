@@ -2300,7 +2300,7 @@ let measuring=false, measurePts=[], measurePolyline=null, measureMarkers=[], mea
 // 每次改版就更新這一行；登入畫面會顯示它。
 // GitHub Pages ＋ 瀏覽器快取常讓人分不清看到的是新版還是舊版，
 // 現場回報問題時先問這個號碼，可以省掉一半的猜測。
-const APP_VERSION='2026-12-01c'
+const APP_VERSION='2026-12-01d'
 ;(function showVersion(){
   const el=document.getElementById('login-version')
   if(el) el.textContent = 'build ' + APP_VERSION
@@ -2344,7 +2344,7 @@ function migrateTasksToProjects() {
   })
   if (changed) {
     localStorage.setItem('pm_projects', JSON.stringify(savedProjects))
-    localStorage.setItem('pm_tasks', JSON.stringify(savedTasks))
+    _saveTasksLocal()
   }
 }
 migrateTasksToProjects()
@@ -2352,6 +2352,40 @@ migrateTasksToProjects()
 // ════════════════════════════════════════════════════════
 //  CLOUD API
 // ════════════════════════════════════════════════════════
+// ── 路線清單寫進瀏覽器本機（localStorage）──────────────────────────────
+// 瀏覽器只給約 5 MB。主管看得到全公司的路線，每段路線還帶著完整的道路形狀座標（ll），
+// 很快就塞爆，結果 setItem 丟出 QuotaExceededError，整個雲端同步跟著失敗（實際發生）。
+// 本機這份只是「快取」：雲端才是正本，每次登入都會重新同步。所以存不下時依序減量：
+//   ① 原樣存　② 已上雲的路線拿掉道路形狀座標（開啟時會依節點重新算出來）
+//   ③ 只留還沒上雲的路線（這些只存在本機，一定要保住）
+// 不管哪一步，畫面上（記憶體裡）的資料都是完整的，也不會再讓同步失敗。
+function _liteCfg(cfg){
+  if(!cfg||!Array.isArray(cfg.sg)) return cfg
+  return {...cfg, sg:cfg.sg.map(sg=>{ if(!sg||!sg.ll) return sg; const o={...sg}; delete o.ll; return o })}
+}
+let _tasksStoreLevel=0
+function _saveTasksLocal(){
+  const tries=[
+    ()=>savedTasks,
+    ()=>savedTasks.map(t=>t.cloudId?{...t,cfg:_liteCfg(t.cfg)}:t),
+    ()=>savedTasks.filter(t=>!t.cloudId),
+    ()=>savedTasks.filter(t=>!t.cloudId).map(t=>({...t,cfg:_liteCfg(t.cfg)}))   // 還沒上雲的也去掉形狀座標（節點、路段都還在）
+  ]
+  for(let i=0;i<tries.length;i++){
+    try{
+      localStorage.setItem('pm_tasks',JSON.stringify(tries[i]()))
+      if(i>0 && _tasksStoreLevel!==i) console.warn('[pm_tasks] 本機空間不足，改存精簡版 level='+i)
+      _tasksStoreLevel=i
+      return true
+    }catch(e){
+      // ⚠️ 不清任何其他鍵：現場 App（index.html）跟這頁同一個網域、共用同一塊空間，
+      //    它的未上傳調查備份（survey_…、cloud_submit_queue）是唯一的一份，絕對不能動。
+    }
+  }
+  console.warn('[pm_tasks] 本機空間不足，這次沒有寫入本機（資料仍在畫面上，雲端不受影響）')
+  _tasksStoreLevel=4
+  return false
+}
 function updateCloudDot(state) {
   const ic = document.getElementById('cloud-icon')
   if (!ic) return
@@ -3847,7 +3881,7 @@ async function saveTask(silent) {
     owner:existingTask?.owner||''}
   if(existingTask){const idx=savedTasks.findIndex(t=>t.id===id);savedTasks[idx]=taskObj}
   else{savedTasks.unshift(taskObj);if(savedTasks.length>30)savedTasks.pop()}
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   _dirty=false
   document.getElementById('ev-title').textContent=cfg.rn
   updateCrumb(cfg.rn)
@@ -3866,7 +3900,7 @@ async function saveTask(silent) {
       // ⚠️ 這裡以前還寫了 currentTaskId=id。存到雲端要好幾秒，這段期間 PM 若已經點開別條路線，
       //    這一行會把「目前編輯中的路線」改回剛存的那條——畫面是 B、系統卻以為在編 A，
       //    下一次存檔就把 B 的名稱、起訖、節點整包寫進 A（實際發生：梅獅路被蓋成台一省道）。
-      if(taskIdx>=0){savedTasks[taskIdx].cloudId=result.id;savedTasks[taskIdx].cloudProjectId=projectCloudId;localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))}
+      if(taskIdx>=0){savedTasks[taskIdx].cloudId=result.id;savedTasks[taskIdx].cloudProjectId=projectCloudId;_saveTasksLocal()}
       updateCloudDot('ok')
       if(!silent) toast('✅ 任務已儲存並同步至雲端')
       return true
@@ -3910,7 +3944,7 @@ async function uploadTask(id) {
     const payload = buildRoutePayload(task.cfg, task.cloudId, task.creator||getCurrentUser(), projectCloudId)
     const result = await cloudPost(payload)
     const idx = savedTasks.findIndex(t => t.id === id)
-    if (idx >= 0) { savedTasks[idx].cloudId = result.id; localStorage.setItem('pm_tasks', JSON.stringify(savedTasks)) }
+    if (idx >= 0) { savedTasks[idx].cloudId = result.id; _saveTasksLocal() }
     updateCloudDot('ok')
     toast('✅ 已上傳至雲端')
     renderProjects()
@@ -4051,7 +4085,7 @@ async function deleteTask(id) {
   }
   if(currentTaskId===id){currentTaskId=null;showListView()}
   savedTasks=savedTasks.filter(t=>t.id!==id)
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   renderProjects()
 }
 
@@ -4064,7 +4098,7 @@ async function ensureTaskCloudSynced(t) {
   try{
     const result=await cloudPost(buildRoutePayload(t.cfg, t.cloudId, t.creator))
     const idx=savedTasks.findIndex(x=>x.id===t.id)
-    if(idx>=0){savedTasks[idx].cloudId=result.id;localStorage.setItem('pm_tasks',JSON.stringify(savedTasks));t=savedTasks[idx]}
+    if(idx>=0){savedTasks[idx].cloudId=result.id;_saveTasksLocal();t=savedTasks[idx]}
   }catch(e){toast('⚠️ 雲端上傳失敗，將以離線模式產生（資料量較大，掃描可能不穩定）：'+e.message)}
   return t
 }
@@ -4181,7 +4215,7 @@ function dedupeProjects(){
   if(removed||moved){
     savedProjects=final
     localStorage.setItem('pm_projects',JSON.stringify(savedProjects))
-    localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+    _saveTasksLocal()
   }
   return {removed, moved}
 }
@@ -4327,7 +4361,7 @@ async function syncFromCloud(opts) {
     const before=savedTasks.length
     savedTasks=savedTasks.filter(t=>!t.cloudId||myCloudIds.has(t.cloudId))
     if(savedTasks.length!==before)changed+=before-savedTasks.length
-    localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+    _saveTasksLocal()
     // 清掉過去那個 bug 產生的重複專案／空殼（每次同步都跑，之後不會再長出來）
     const dd=dedupeProjects()
     if(dd.removed) toast(`🧹 已合併 ${dd.removed} 個重複的專案`)
@@ -4405,7 +4439,7 @@ async function repairCloudProjectIds(cloudRoutes, cloudProjects){
     }catch(e){ /* 單條失敗不影響其他，下次登入會再試 */ }
   }
   if(fixed>0){
-    localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+    _saveTasksLocal()
     toast(`🔧 已修正 ${fixed} 筆專案／路線的負責人與歸屬`)
   }
 }
@@ -4709,7 +4743,7 @@ function reorderRoute(pid, draggedId, targetId, side){
   // 整個專案重新編號 0..n-1。用連續整數而不是插值，
   // 才不會反覆拖曳之後把小數位耗光、或跟別人的排序打架。
   inPj.forEach((t,i)=>{ t.sortOrder=i })
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   renderProjects(document.getElementById('project-search')?.value||'')
   // 寫回雲端：整個專案一次送，只有已經上傳過的路線需要送
   const items=inPj.filter(t=>t.cloudId).map(t=>({id:t.cloudId,sortOrder:t.sortOrder}))
@@ -5093,7 +5127,7 @@ function duplicateRoute(taskId){
   // 插在原路線後面，複製完一眼就看得到
   const idx=savedTasks.findIndex(x=>x.id===taskId)
   savedTasks.splice(idx>=0?idx+1:savedTasks.length,0,copy)
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   if(t.projectId) _openProjectId=t.projectId   // 確保複製出來的那條看得到
   renderProjects(document.getElementById('project-search')?.value.trim()||'')
   toast(`✅ 已複製為「${newName}」`)
@@ -5136,7 +5170,7 @@ async function doMoveRoute(taskId, targetProjectId){
   document.getElementById('move-proj-overlay')?.remove()
   const t=savedTasks.find(x=>x.id===taskId); if(!t)return
   t.projectId=targetProjectId
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   _openProjectId=targetProjectId
   renderProjects()
   toast('✅ 已搬移')
@@ -5147,7 +5181,7 @@ async function doMoveRoute(taskId, targetProjectId){
       const projectCloudId=await ensureProjectCloudSynced(proj)
       await cloudPost(buildRoutePayload(t.cfg, t.cloudId, t.creator, projectCloudId))
       t.cloudProjectId=projectCloudId
-      localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+      _saveTasksLocal()
     }catch(e){toast('⚠️ 雲端同步搬移結果失敗：'+e.message)}
   }
 }
@@ -5256,7 +5290,7 @@ async function showProjectQR(pid){
       }catch(e){ toast('⚠️ 路線「'+(t.cfg.rn||'')+'」同步雲端失敗：'+e.message) }
     }))
   }
-  localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  _saveTasksLocal()
   const appBase=(document.getElementById('app-url')?.value||'').trim().replace(/\/$/,'')||location.href.replace(/\/[^\/]*$/,'')
   const url=`${appBase}/?pid=${encodeURIComponent(projectCloudId)}&gs=${encodeURIComponent(gsUrl)}&k=${encodeURIComponent(getGsKey())}`
   const shortUrl=url.length>55?url.slice(0,55)+'…':url
@@ -5453,7 +5487,7 @@ function migrateTaskCreators() {
   savedTasks.forEach(t=>{
     if(!t.creator||t.creator==='未知'){t.creator='測試';changed=true}
   })
-  if(changed) localStorage.setItem('pm_tasks',JSON.stringify(savedTasks))
+  if(changed) _saveTasksLocal()
   localStorage.setItem('pm_tasks_migrated_v1','1')
 }
 
