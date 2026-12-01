@@ -1133,9 +1133,10 @@ body{font-family:-apple-system,'PingFang TC','Helvetica Neue',sans-serif;color:#
     <div class="tb-right">
       <button class="tb-save" id="tb-save" onclick="saveTask()">💾 儲存</button>
       <button class="tb-cal" onclick="openMyCalendar()">🗓 調查行事曆</button>
+      <button class="tb-cal" id="tb-pay" style="display:none" onclick="openPayCompare()">💰 津貼比對</button>
       <button class="tb-cal" id="tb-admin" style="display:none" onclick="enterAdminPanel()">⚙ 管理後台</button>
-      <div class="tb-cloud" title="雲端同步狀態">
-        <div class="cloud-icon idle" id="cloud-icon">
+      <div class="tb-cloud" title="點一下立即從雲端更新" onclick="manualCloudSync()" style="cursor:pointer">
+        <div class="cloud-icon idle" id="cloud-icon" style="cursor:pointer">
           <svg width="22" height="17" viewBox="0 0 22 17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <path d="M16.5 12H5.5a4 4 0 0 1-.2-8 5 5 0 0 1 9.8 1H16a3 3 0 0 1 .5 7z"/>
             <g class="cloud-arr">
@@ -1852,7 +1853,15 @@ function roleLabel(name) {
 }
 // 技術主管：body 掛上 role-techlead，CSS 把所有會改資料的按鈕與整個編輯器藏起來。
 // 只是「不讓人看到用不了的按鈕」——真正的權限在後端，就算按鈕漏藏，按下去也會被擋。
+// 工具列「津貼比對」：直接打開行事曆的津貼比對分頁（只有主管／admin／技術主管看得到）
+function openPayCompare(){
+  if(!canSeePay()) return
+  calSetView('pay')
+  openMyCalendar()
+}
+function _syncPayBtn(){ const b=document.getElementById('tb-pay'); if(b) b.style.display=canSeePay()?'':'none' }
 function applyRoleMode() {
+  _syncPayBtn()
   document.body.classList.toggle('role-techlead', isTechLead())
 }
 // 登入期間 admin 改了這個帳號的角色：每次開頁面都跟後端核對一次。
@@ -2291,7 +2300,7 @@ let measuring=false, measurePts=[], measurePolyline=null, measureMarkers=[], mea
 // 每次改版就更新這一行；登入畫面會顯示它。
 // GitHub Pages ＋ 瀏覽器快取常讓人分不清看到的是新版還是舊版，
 // 現場回報問題時先問這個號碼，可以省掉一半的猜測。
-const APP_VERSION='2026-11-05b'
+const APP_VERSION='2026-12-01b'
 ;(function showVersion(){
   const el=document.getElementById('login-version')
   if(el) el.textContent = 'build ' + APP_VERSION
@@ -4237,6 +4246,27 @@ function hideSyncOverlay(){
   const el=document.getElementById('sync-overlay')
   if(el) el.classList.remove('on')
 }
+// 右上角雲朵：點一下立即從雲端重新抓專案與路線（別台電腦／別人改的東西馬上看得到）
+let _manualSyncBusy=false
+async function manualCloudSync(){
+  if(_manualSyncBusy) return
+  if(!gsUrl||!getSessionToken()){ toast('尚未登入雲端'); return }
+  // 正在編輯、還有沒存的修改：雲端資料會更新本機的路線清單，先提醒
+  if(_inEditView && _dirty && !confirm('目前路線有尚未儲存的修改。\n更新只會更新清單，不會動到編輯中的畫面，但建議先儲存。\n\n仍要立即更新嗎？')) return
+  _manualSyncBusy=true
+  toast('⏳ 正在從雲端更新…')
+  try{
+    const r=await syncFromCloud()
+    if(r&&r.ok){
+      toast(r.changed>0?`✅ 已更新（${r.changed} 項有變動）`:'✅ 已是最新資料')
+      // 行事曆開著的話一併重抓
+      if(document.getElementById('mycal-overlay')?.classList.contains('on')){
+        _calRoutes={}; _calProjects={}          // 路線／專案清單重抓
+        try{ await refreshCalendar() }catch(e){}  // 月份資料與津貼快取也一起清掉重抓
+      }
+    }
+  }finally{ _manualSyncBusy=false }
+}
 async function syncFromCloud(opts) {
   const _tok = getSessionToken()
   if(!gsUrl||!_tok)return
@@ -4307,6 +4337,7 @@ async function syncFromCloud(opts) {
     // 專案功能是後來才加的：早期上傳的路線，雲端的 projectId 是空的或跟本機歸屬對不上，
     // 會害「掃專案 QR」「選擇專案」這些以專案為單位的入口抓不到任何路線。這裡自動補寫回去。
     repairCloudProjectIds(routes, _lastCloudProjects)
+    return { ok:true, changed }
   }catch(e){
     updateCloudDot('err','同步失敗')
     if(_lbl)_lbl.textContent='ERR:'+e.message.slice(0,30)
